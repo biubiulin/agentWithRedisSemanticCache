@@ -19,6 +19,7 @@ from redisvl.index import SearchIndex
 logger = logging.getLogger("kb-utils")
 from dotenv import load_dotenv, find_dotenv
 import os
+
 _ = load_dotenv(find_dotenv())
 api_key = os.getenv("TUZI_API_KEY")
 base_url = os.getenv("TUZI_BASE_URL")
@@ -27,11 +28,15 @@ embd_model = os.getenv("EMBD_MODEL")
 
 class KnowledgeBaseManager:
     """Manages Redis-based knowledge bases for web content"""
-    
-    def __init__(self, redis_client: redis.Redis, embeddings: Optional[OpenAITextVectorizer] = None):
+
+    def __init__(
+        self,
+        redis_client: redis.Redis,
+        embeddings: Optional[OpenAITextVectorizer] = None,
+    ):
         """
         Initialize the knowledge base manager.
-        
+
         Args:
             redis_client: Redis client instance
             embeddings: OpenAI embeddings vectorizer (creates new one if None)
@@ -46,36 +51,36 @@ class KnowledgeBaseManager:
         if isinstance(self.embeddings, tuple):
             self.embeddings = self.embeddings[0]
         self.active_indexes = {}  # Track active indexes by URL hash
-    
+
     def create_knowledge_base(
-        self, 
-        source_id: str, 
-        content, 
-        chunk_size: int = 2500, 
+        self,
+        source_id: str,
+        content,
+        chunk_size: int = 2500,
         chunk_overlap: int = 250,
-        skip_chunking: bool = False
+        skip_chunking: bool = False,
     ) -> Tuple[bool, str, Optional[SearchIndex]]:
         """
         Create a knowledge base from content.
-        
+
         Args:
             source_id: Identifier for the content source (URL or custom ID)
             content: Either a string (will be chunked) or list of strings (used as-is)
             chunk_size: Size of text chunks (ignored if content is list or skip_chunking=True)
             chunk_overlap: Overlap between chunks (ignored if content is list or skip_chunking=True)
             skip_chunking: If True, treat string content as single chunk
-            
+
         Returns:
             Tuple of (success, message, search_index)
         """
         try:
             if not content:
                 return False, "No content to process", None
-            
+
             # Create unique index name based on source ID
             source_hash = hashlib.md5(source_id.encode()).hexdigest()[:8]
             index_name = f"kb-{source_hash}"
-            
+
             # Handle different content types
             if isinstance(content, list):
                 # Content is already a list of text chunks
@@ -91,19 +96,37 @@ class KnowledgeBaseManager:
                 else:
                     # Split content into chunks
                     splitter = RecursiveCharacterTextSplitter(
-                        chunk_size=chunk_size, 
-                        chunk_overlap=chunk_overlap
+                        chunk_size=chunk_size, chunk_overlap=chunk_overlap
                     )
-                    
+
                     # Create documents and split
-                    docs = [Document(page_content=content, metadata={"source_id": source_id, "source": "text"})]
+                    docs = [
+                        Document(
+                            page_content=content,
+                            metadata={"source_id": source_id, "source": "text"},
+                        )
+                    ]
                     doc_chunks = splitter.split_documents(docs)
                     text_chunks = [chunk.page_content for chunk in doc_chunks]
                     source_type = "text_chunked"
                     logger.info(f"Split text into {len(text_chunks)} chunks")
+
+                    # DEBUG: 打印每个 chunk 的预览
+                    print("\n" + "=" * 80)
+                    print(f"DEBUG: 文本分块详情 (共 {len(text_chunks)} 个 chunks):")
+                    print("=" * 80)
+                    for i, chunk in enumerate(text_chunks):
+                        preview = chunk[:500] if len(chunk) > 500 else chunk
+                        print(
+                            f"\n--- Chunk {i + 1}/{len(text_chunks)} (长度: {len(chunk)} 字符) ---"
+                        )
+                        print(preview)
+                        if len(chunk) > 500:
+                            print(f"... (还有 {len(chunk) - 500} 字符)")
+                    print("=" * 80 + "\n")
             else:
                 return False, f"Unsupported content type: {type(content)}", None
-            
+
             # Create Redis search index schema
             schema = {
                 "index": {"name": index_name, "prefix": f"kb:{source_hash}:"},
@@ -124,69 +147,71 @@ class KnowledgeBaseManager:
                     },
                 ],
             }
-            
+
             # Create and populate knowledge base
             kb_index = SearchIndex.from_dict(schema, redis_client=self.redis_client)
             kb_index.create(overwrite=True)
-            
+
             # Prepare documents for indexing
             payload = []
             for i, text_chunk in enumerate(text_chunks):
                 try:
                     embedding = self.embeddings.embed(text_chunk, as_buffer=True)
-                    payload.append({
-                        "content": text_chunk,
-                        "source_id": source_id,
-                        "source_type": source_type,
-                        "chunk_index": i,
-                        "content_vector": embedding,
-                    })
+                    payload.append(
+                        {
+                            "content": text_chunk,
+                            "source_id": source_id,
+                            "source_type": source_type,
+                            "chunk_index": i,
+                            "content_vector": embedding,
+                        }
+                    )
                 except Exception as e:
                     logger.warning(f"Failed to embed chunk {i}: {e}")
                     continue
-            
+
             if not payload:
                 return False, "Failed to create embeddings for content", None
-            
+
             # Load data into the index
             kb_index.load(payload)
-            
+
             # Store reference to active index
             self.active_indexes[source_hash] = {
                 "index": kb_index,
                 "source_id": source_id,
                 "source_type": source_type,
                 "chunks": len(text_chunks),
-                "created_at": time.time()
+                "created_at": time.time(),
             }
-            
+
             success_msg = f"✅ Created knowledge base with {len(text_chunks)} chunks ({source_type})"
             logger.info(success_msg)
             return True, success_msg, kb_index
-            
+
         except Exception as e:
             error_msg = f"❌ Knowledge base creation failed: {e}"
             logger.error(error_msg)
             return False, error_msg, None
-    
+
     def get_index_for_source(self, source_id: str) -> Optional[SearchIndex]:
         """Get the search index for a specific source ID"""
         source_hash = hashlib.md5(source_id.encode()).hexdigest()[:8]
         index_info = self.active_indexes.get(source_hash)
         return index_info["index"] if index_info else None
-    
+
     # Backward compatibility
     def get_index_for_url(self, url: str) -> Optional[SearchIndex]:
         """Get the search index for a specific URL (backward compatibility)"""
         return self.get_index_for_source(url)
-    
+
     def clear_knowledge_base(self, source_id: str = None) -> str:
         """
         Clear knowledge base(s).
-        
+
         Args:
             source_id: Specific source ID to clear (clears all if None)
-            
+
         Returns:
             Status message
         """
@@ -210,57 +235,54 @@ class KnowledgeBaseManager:
                         cleared_count += 1
                     except Exception as e:
                         logger.warning(f"Failed to clear index {source_hash}: {e}")
-                
+
                 self.active_indexes.clear()
                 return f"✅ Cleared {cleared_count} knowledge bases"
-                
+
         except Exception as e:
             error_msg = f"❌ Clear operation failed: {e}"
             logger.error(error_msg)
             return error_msg
-    
+
     def get_status(self) -> Dict[str, Any]:
         """Get status of all active knowledge bases"""
-        status = {
-            "total_indexes": len(self.active_indexes),
-            "indexes": []
-        }
-        
+        status = {"total_indexes": len(self.active_indexes), "indexes": []}
+
         for source_hash, index_info in self.active_indexes.items():
-            status["indexes"].append({
-                "source_hash": source_hash,
-                "source_id": index_info["source_id"],
-                "source_type": index_info["source_type"],
-                "chunks": index_info["chunks"],
-                "created_at": index_info["created_at"],
-                "age_seconds": time.time() - index_info["created_at"]
-            })
-        
+            status["indexes"].append(
+                {
+                    "source_hash": source_hash,
+                    "source_id": index_info["source_id"],
+                    "source_type": index_info["source_type"],
+                    "chunks": index_info["chunks"],
+                    "created_at": index_info["created_at"],
+                    "age_seconds": time.time() - index_info["created_at"],
+                }
+            )
+
         return status
-
-
 
 
 def create_knowledge_base_from_texts(
     texts: List[str],
     source_id: str = "custom_texts",
     redis_url: str = "redis://localhost:6379",
-    skip_chunking: bool = True
+    skip_chunking: bool = True,
 ) -> Tuple[bool, str, Optional[SearchIndex]]:
     """
     Convenience function to create a knowledge base directly from texts.
-    
+
     Args:
         texts: List of text strings
         source_id: Identifier for the content source
         redis_url: Redis connection URL
         skip_chunking: If True, use texts as-is; if False, chunk each text
-        
+
     Returns:
         Tuple of (success, message, search_index)
     """
     redis_client = redis.Redis.from_url(redis_url, decode_responses=False)
     kb_manager = KnowledgeBaseManager(redis_client)
-    return kb_manager.create_knowledge_base(source_id, texts, skip_chunking=skip_chunking)
-
-
+    return kb_manager.create_knowledge_base(
+        source_id, texts, skip_chunking=skip_chunking
+    )

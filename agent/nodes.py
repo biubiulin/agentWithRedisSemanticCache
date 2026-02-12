@@ -12,7 +12,7 @@ from typing import List, Dict, Any, Optional, TypedDict
 
 from langchain_openai import ChatOpenAI
 from langchain.schema import HumanMessage, SystemMessage
-from .tools import search_knowledge_base
+from .tools import search_knowledge_base, initialize_tools
 import os
 from dotenv import load_dotenv, find_dotenv
 
@@ -60,45 +60,46 @@ def get_research_llm():
     return _research_llm
 
 
-
-
 class WorkflowMetrics(TypedDict):
     """
     Consolidated metrics for workflow performance tracking.
-    
+
     Groups related metrics for cleaner organization and easier analysis.
     """
+
     # Performance timing (all in milliseconds)
     total_latency: float
     decomposition_latency: float
     cache_latency: float
     research_latency: float
     synthesis_latency: float
-    
+
     # Cache effectiveness
     cache_hit_rate: float  # 0.0 to 1.0
     cache_hits_count: int
-    
+
     # Research efficiency
     questions_researched: int
     total_research_iterations: int
-    
+
     # LLM usage for cost tracking
     llm_calls: Dict[str, int]  # {"analysis_llm": X, "research_llm": Y}
-    
+
     # Workflow structure
     sub_question_count: int
-    execution_path: str  # Space-separated path like "decomposed → cache_checked → researched"
+    execution_path: (
+        str  # Space-separated path like "decomposed → cache_checked → researched"
+    )
 
 
-class WorkflowState(TypedDict):
+class WorkflowState(TypedDict, total=False):
     """
     State for agentic workflow with semantic caching and quality evaluation.
 
     Tracks query processing, caching, research iterations, and performance metrics.
     """
 
-    # Core query management
+    # Core query management (required)
     original_query: str
     sub_questions: List[str]
     sub_answers: Dict[str, str]
@@ -127,6 +128,10 @@ class WorkflowState(TypedDict):
 
     # LLM usage tracking for ROI analysis
     llm_calls: Dict[str, int]  # Track calls to analysis_llm and research_llm
+
+    # Knowledge base references (injected to avoid global variable issues)
+    kb_index: Optional[Any]  # Redis search index for knowledge base queries
+    embeddings: Optional[Any]  # Embeddings instance for vector search
 
 
 def initialize_metrics() -> WorkflowMetrics:
@@ -241,9 +246,7 @@ def decompose_question_node(state: WorkflowState) -> WorkflowState:
         decomposition_time = (time.perf_counter() - start_time) * 1000
 
         if len(sub_questions) == 1:
-            logger.info(
-                f"🧠 Kept as single question in {decomposition_time:.2f}ms"
-            )
+            logger.info(f"🧠 Kept as single question in {decomposition_time:.2f}ms")
         else:
             logger.info(
                 f"🧠 Decomposed into {len(sub_questions)} sub-questions in {decomposition_time:.2f}ms"
@@ -256,7 +259,7 @@ def decompose_question_node(state: WorkflowState) -> WorkflowState:
             state.get("metrics", initialize_metrics()),
             decomposition_latency=decomposition_time,
             sub_question_count=len(sub_questions),
-            llm_calls={"analysis_llm": llm_calls.get("analysis_llm", 0)}
+            llm_calls={"analysis_llm": llm_calls.get("analysis_llm", 0)},
         )
 
         # Update state immutably
@@ -295,27 +298,27 @@ def decompose_question_node(state: WorkflowState) -> WorkflowState:
 def check_cache_node(state: WorkflowState) -> WorkflowState:
     """
     Check semantic cache for each sub-question independently.
-    
+
     This node performs semantic similarity lookups against the Redis-based cache
     for each decomposed sub-question. It serves as a critical decision point in
     the workflow, determining which questions need research vs. which can be
     answered from cache.
-    
+
     Workflow Position: decompose_query_node → check_cache_node → [research_node OR synthesize_response_node]
-    
+
     Key Responsibilities:
     - Semantic similarity matching using vector embeddings
     - Confidence score calculation based on vector distance
     - A/B testing support with cache enable/disable toggle
     - Comprehensive metrics tracking (hit rates, latency, etc.)
     - Graceful error handling with fallback to cache misses
-    
+
     Cache Strategy:
     - Each sub-question is checked independently for maximum granularity
     - Confidence threshold determines cache hit vs miss
     - Results populate sub_answers for immediate synthesis if all cached
     - Cache misses trigger research workflow for those specific questions
-    
+
     This enables granular caching where individual sub-questions can be
     cached and reused across different complex queries, maximizing
     cache efficiency and cost savings.
@@ -346,9 +349,9 @@ def check_cache_node(state: WorkflowState) -> WorkflowState:
                 state.get("metrics", initialize_metrics()),
                 cache_latency=0.0,
                 cache_hit_rate=0.0,
-                cache_hits_count=0
+                cache_hits_count=0,
             )
-            
+
             return {
                 **state,
                 "cache_hits": {sq: False for sq in sub_questions},
@@ -390,7 +393,7 @@ def check_cache_node(state: WorkflowState) -> WorkflowState:
             state.get("metrics", initialize_metrics()),
             cache_latency=cache_latency,
             cache_hit_rate=hit_rate,
-            cache_hits_count=total_hits
+            cache_hits_count=total_hits,
         )
 
         return {
@@ -447,7 +450,7 @@ def synthesize_response_node(state: WorkflowState) -> WorkflowState:
         You are a helpful customer support assistant. Combine the following question-answer pairs 
         into a single, coherent, and comprehensive response to the user's original query.
         
-        Original query: {state['original_query']}
+        Original query: {state["original_query"]}
         
         Information gathered:
         {chr(10).join(qa_pairs)}
@@ -480,7 +483,7 @@ def synthesize_response_node(state: WorkflowState) -> WorkflowState:
         updated_metrics = update_metrics(
             state.get("metrics", initialize_metrics()),
             synthesis_latency=synthesis_time,
-            llm_calls={"analysis_llm": llm_calls.get("analysis_llm", 0)}
+            llm_calls={"analysis_llm": llm_calls.get("analysis_llm", 0)},
         )
 
         return {
@@ -606,7 +609,7 @@ def evaluate_quality_node(state: WorkflowState) -> WorkflowState:
         # Update LLM usage in metrics
         updated_metrics = update_metrics(
             state.get("metrics", initialize_metrics()),
-            llm_calls={"research_llm": llm_calls.get("research_llm", 0)}
+            llm_calls={"research_llm": llm_calls.get("research_llm", 0)},
         )
 
         return {
@@ -651,12 +654,20 @@ def research_node(state: WorkflowState) -> WorkflowState:
     # Track LLM usage
     llm_calls = state.get("llm_calls", {}).copy()
 
-    from langgraph.prebuilt import create_react_agent
+    # Initialize tools with knowledge base from state (avoids global variable issues)
+    kb_index = state.get("kb_index")
+    embeddings = state.get("embeddings")
+    if kb_index and embeddings:
+        initialize_tools(kb_index, embeddings)
+        logger.info(
+            f"🔧 Tools initialized with kb_index: {kb_index is not None}, embeddings: {embeddings is not None}"
+        )
+    else:
+        logger.warning(
+            "⚠️ No kb_index or embeddings in state, relying on global tools initialization"
+        )
 
     research_llm = get_research_llm()
-    researcher_agent = create_react_agent(
-        model=research_llm, tools=[search_knowledge_base]
-    )
 
     logger.info("🔬 Research: Starting investigation with strategy adaptation")
 
@@ -670,49 +681,72 @@ def research_node(state: WorkflowState) -> WorkflowState:
                     f"🔍 Researching: '{sub_question[:50]}...' (iteration {current_iteration + 1}, strategy: {strategy})"
                 )
 
-                # Adapt research strategy based on iteration and feedback
-                research_prompt = sub_question
-                if current_iteration > 0 and feedback.get(sub_question):
-                    research_prompt = f"""
-                    Previous research was insufficient. Feedback: {feedback[sub_question]}
-                    
-                    Original question: {sub_question}
-                    
-                    Please research this more thoroughly, focusing on the specific improvements mentioned in the feedback.
-                    Use different search terms and approaches than before.
-                    """
-
-                # Use ReAct agent with enhanced prompting
-                research_result = researcher_agent.invoke(
-                    {"messages": [HumanMessage(content=research_prompt)]}
+                # 直接调用工具查询知识库（方案C）
+                logger.info(
+                    f"📚 Calling search_knowledge_base tool for: '{sub_question[:50]}...'"
                 )
+                search_results = search_knowledge_base(sub_question, top_k=3)
 
-                # Track research LLM usage (ReAct agent makes multiple internal calls)
+                # DEBUG: 打印工具调用结果
+                print("\n" + "=" * 80)
+                print(f"DEBUG: search_knowledge_base 工具调用结果:")
+                print("=" * 80)
+                print(f"查询: {sub_question}")
+                print(f"结果长度: {len(search_results)} 字符")
+                print(
+                    f"结果内容:\n{search_results[:800]}..."
+                    if len(search_results) > 800
+                    else f"结果内容:\n{search_results}"
+                )
+                print("=" * 80 + "\n")
+
+                # 构造完整的 prompt，包含知识库内容
+                if current_iteration > 0 and feedback.get(sub_question):
+                    research_prompt = f"""基于以下从知识库检索到的信息，回答问题。
+
+检索到的信息：
+{search_results}
+
+之前的反馈：{feedback[sub_question]}
+
+原始问题：{sub_question}
+
+请根据检索到的信息回答，如果信息不足请说明。"""
+                else:
+                    research_prompt = f"""基于以下从知识库检索到的信息，回答问题。
+
+检索到的信息：
+{search_results}
+
+问题：{sub_question}
+
+请根据检索到的信息回答，如果信息不足请说明。"""
+
+                # DEBUG: 打印传递给 LLM 的完整 prompt
+                print("\n" + "=" * 80)
+                print(f"DEBUG: 传递给 LLM 的完整 Prompt:")
+                print("=" * 80)
+                print(research_prompt)
+                print("=" * 80 + "\n")
+
+                # 直接调用 LLM，不使用 ReAct agent
+                response = research_llm.invoke([HumanMessage(content=research_prompt)])
+
+                # Track LLM usage
                 llm_calls["research_llm"] = llm_calls.get("research_llm", 0) + 1
 
-                # Extract the final answer from the agent's response
-                if research_result and "messages" in research_result:
-                    answer = research_result["messages"][-1].content
-                    sub_answers[sub_question] = answer
-                    questions_researched += 1
+                # Extract the answer
+                answer = response.content.strip()
+                sub_answers[sub_question] = answer
+                questions_researched += 1
 
-                    # Update iteration count and strategy
-                    research_iterations[sub_question] = current_iteration + 1
-                    current_strategies[sub_question] = (
-                        f"iteration_{current_iteration + 1}"
-                    )
+                # Update iteration count and strategy
+                research_iterations[sub_question] = current_iteration + 1
+                current_strategies[sub_question] = f"iteration_{current_iteration + 1}"
 
-                    logger.info(
-                        f"   ✅ Research complete (iteration {current_iteration + 1}): '{answer[:60]}...'"
-                    )
-                    # Note: Caching happens after quality validation, not here
-                else:
-                    logger.warning(
-                        f"   ❌ No response from researcher for: {sub_question}"
-                    )
-                    sub_answers[sub_question] = (
-                        "I couldn't find specific information about this. Please contact support for detailed assistance."
-                    )
+                logger.info(
+                    f"   ✅ Research complete (iteration {current_iteration + 1}): '{answer[:60]}...'"
+                )
 
         research_time = (time.perf_counter() - start_time) * 1000
 
@@ -726,7 +760,7 @@ def research_node(state: WorkflowState) -> WorkflowState:
             research_latency=research_time,
             questions_researched=questions_researched,
             total_research_iterations=sum(research_iterations.values()),
-            llm_calls={"research_llm": llm_calls.get("research_llm", 0)}
+            llm_calls={"research_llm": llm_calls.get("research_llm", 0)},
         )
 
         return {
@@ -759,13 +793,13 @@ def research_node(state: WorkflowState) -> WorkflowState:
 def decompose_query_node(state: WorkflowState) -> WorkflowState:
     """
     Decompose complex queries into focused, cacheable sub-questions.
-    
+
     This node serves as the entry point of the workflow, intelligently breaking down
-    user queries into 2-4 independent sub-questions that can be cached and researched 
+    user queries into 2-4 independent sub-questions that can be cached and researched
     separately. This maximizes cache hit potential and enables granular caching.
-    
+
     Workflow Position: Entry point → check_cache_node
-    
+
     The decomposition strategy:
     - Simple queries stay as single questions
     - Complex queries are broken into focused sub-questions
@@ -773,9 +807,9 @@ def decompose_query_node(state: WorkflowState) -> WorkflowState:
     - Maintains comprehensive metrics for performance tracking
     """
     logger.info("🧠 Decomposing query...")
-    
+
     # Delegate to the existing decomposition logic
     state = decompose_question_node(state)
-    
+
     logger.info("🧠 Query decomposition complete")
     return state

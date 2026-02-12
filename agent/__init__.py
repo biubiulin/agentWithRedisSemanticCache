@@ -66,7 +66,9 @@ def initialize_agent(semantic_cache, knowledge_base_index, openai_embeddings):
     initialize_tools(knowledge_base_index, openai_embeddings)
 
 
-def run_agent(agent, query: str, enable_caching: bool = True) -> Dict[str, Any]:
+def run_agent(
+    agent, query: str, enable_caching: bool = True, kb_index=None, embeddings=None
+) -> Dict[str, Any]:
     """Execute a query through the agentic workflow with comprehensive monitoring."""
     start_time = time.perf_counter()
 
@@ -90,6 +92,8 @@ def run_agent(agent, query: str, enable_caching: bool = True) -> Dict[str, Any]:
         "timestamp": datetime.now().isoformat(),
         "comparison_mode": False,
         "llm_calls": {},
+        "kb_index": kb_index,
+        "embeddings": embeddings,
     }
 
     logger.info("=" * 80)
@@ -100,7 +104,7 @@ def run_agent(agent, query: str, enable_caching: bool = True) -> Dict[str, Any]:
 
         # Calculate total execution time and finalize metrics
         total_latency = (time.perf_counter() - start_time) * 1000
-        
+
         # Update final metrics with total latency and execution path
         final_metrics = final_state["metrics"].copy()
         final_metrics["total_latency"] = total_latency
@@ -216,10 +220,10 @@ def analyze_agent_results(results):
     import matplotlib.pyplot as plt
     import numpy as np
     from IPython.display import display
-    
+
     scenario_names = [
         "Enterprise Evaluation",
-        "Implementation Planning", 
+        "Implementation Planning",
         "Final Review",
     ]
 
@@ -233,7 +237,7 @@ def analyze_agent_results(results):
         sub_questions = result.get("sub_questions", [])
         llm_calls = result.get("llm_calls", {})
         metrics = result.get("metrics", {})
-        
+
         hits = sum(1 for hit in cache_hits.values() if hit)
         total_qs = len(sub_questions)
         hit_rate = (hits / total_qs * 100) if total_qs > 0 else 0
@@ -253,37 +257,57 @@ def analyze_agent_results(results):
 
         # Extract timing data
         total_latency_str = result.get("total_latency", "0ms")
-        total_latency = float(total_latency_str.replace("ms", "")) if isinstance(total_latency_str, str) else total_latency_str
+        total_latency = (
+            float(total_latency_str.replace("ms", ""))
+            if isinstance(total_latency_str, str)
+            else total_latency_str
+        )
         cache_latency = metrics.get("cache_latency", 0)
         research_latency = metrics.get("research_latency", 0)
 
-        scenario_data.append({
-            'name': name,
-            'scenario_num': i,
-            'total_questions': total_qs,
-            'cache_hits': hits,
-            'hit_rate': hit_rate,
-            'cumulative_hit_rate': cumulative_rate,
-            'total_llm_calls': total_calls,
-            'analysis_calls': analysis_calls,
-            'research_calls': research_calls,
-            'total_latency': total_latency,
-            'cache_latency': cache_latency,
-            'research_latency': research_latency,
-        })
+        scenario_data.append(
+            {
+                "name": name,
+                "scenario_num": i,
+                "total_questions": total_qs,
+                "cache_hits": hits,
+                "hit_rate": hit_rate,
+                "cumulative_hit_rate": cumulative_rate,
+                "total_llm_calls": total_calls,
+                "analysis_calls": analysis_calls,
+                "research_calls": research_calls,
+                "total_latency": total_latency,
+                "cache_latency": cache_latency,
+                "research_latency": research_latency,
+            }
+        )
 
     # Create comprehensive visualization
     plt.style.use("seaborn-v0_8-whitegrid")
     fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(15, 10))
-    fig.suptitle("🎯 Semantic Caching Performance Analysis", fontsize=16, fontweight="bold", y=0.98)
+    fig.suptitle(
+        "🎯 Semantic Caching Performance Analysis",
+        fontsize=16,
+        fontweight="bold",
+        y=0.98,
+    )
 
     # 1. Cache Hit Rate Progression
-    scenarios = [d['scenario_num'] for d in scenario_data]
-    hit_rates = [d['hit_rate'] for d in scenario_data]
-    cumulative_rates = [d['cumulative_hit_rate'] for d in scenario_data]
-    
-    ax1.bar(scenarios, hit_rates, alpha=0.7, color='skyblue', label='Per-Scenario Hit Rate')
-    ax1.plot(scenarios, cumulative_rates, marker='o', color='darkblue', linewidth=2, label='Cumulative Hit Rate')
+    scenarios = [d["scenario_num"] for d in scenario_data]
+    hit_rates = [d["hit_rate"] for d in scenario_data]
+    cumulative_rates = [d["cumulative_hit_rate"] for d in scenario_data]
+
+    ax1.bar(
+        scenarios, hit_rates, alpha=0.7, color="skyblue", label="Per-Scenario Hit Rate"
+    )
+    ax1.plot(
+        scenarios,
+        cumulative_rates,
+        marker="o",
+        color="darkblue",
+        linewidth=2,
+        label="Cumulative Hit Rate",
+    )
     ax1.set_title("💾 Cache Hit Rate Evolution", fontweight="bold")
     ax1.set_xlabel("Scenario")
     ax1.set_ylabel("Hit Rate (%)")
@@ -291,21 +315,40 @@ def analyze_agent_results(results):
     ax1.set_xticklabels([f"S{i}" for i in scenarios])
     ax1.legend()
     ax1.grid(True, alpha=0.3)
-    
+
     # Add value labels on bars
     for i, (rate, cum_rate) in enumerate(zip(hit_rates, cumulative_rates)):
-        ax1.text(scenarios[i], rate + 2, f'{rate:.0f}%', ha='center', fontsize=9)
-        ax1.text(scenarios[i], cum_rate + 5, f'{cum_rate:.1f}%', ha='center', fontsize=9, color='darkblue')
+        ax1.text(scenarios[i], rate + 2, f"{rate:.0f}%", ha="center", fontsize=9)
+        ax1.text(
+            scenarios[i],
+            cum_rate + 5,
+            f"{cum_rate:.1f}%",
+            ha="center",
+            fontsize=9,
+            color="darkblue",
+        )
 
     # 2. LLM Calls Breakdown
-    analysis_calls = [d['analysis_calls'] for d in scenario_data]
-    research_calls = [d['research_calls'] for d in scenario_data]
-    
+    analysis_calls = [d["analysis_calls"] for d in scenario_data]
+    research_calls = [d["research_calls"] for d in scenario_data]
+
     width = 0.35
     x_pos = np.array(scenarios)
-    ax2.bar(x_pos - width/2, analysis_calls, width, label='GPT-4 (Analysis)', color='lightcoral')
-    ax2.bar(x_pos + width/2, research_calls, width, label='GPT-4-Mini (Research)', color='lightgreen')
-    
+    ax2.bar(
+        x_pos - width / 2,
+        analysis_calls,
+        width,
+        label="GPT-4 (Analysis)",
+        color="lightcoral",
+    )
+    ax2.bar(
+        x_pos + width / 2,
+        research_calls,
+        width,
+        label="GPT-4-Mini (Research)",
+        color="lightgreen",
+    )
+
     ax2.set_title("🤖 LLM Calls by Type", fontweight="bold")
     ax2.set_xlabel("Scenario")
     ax2.set_ylabel("Number of Calls")
@@ -313,19 +356,38 @@ def analyze_agent_results(results):
     ax2.set_xticklabels([f"S{i}" for i in scenarios])
     ax2.legend()
     ax2.grid(True, alpha=0.3)
-    
+
     # Add value labels
     for i, (a_calls, r_calls) in enumerate(zip(analysis_calls, research_calls)):
-        ax2.text(scenarios[i] - width/2, a_calls + 0.1, str(a_calls), ha='center', fontsize=9)
-        ax2.text(scenarios[i] + width/2, r_calls + 0.1, str(r_calls), ha='center', fontsize=9)
+        ax2.text(
+            scenarios[i] - width / 2,
+            a_calls + 0.1,
+            str(a_calls),
+            ha="center",
+            fontsize=9,
+        )
+        ax2.text(
+            scenarios[i] + width / 2,
+            r_calls + 0.1,
+            str(r_calls),
+            ha="center",
+            fontsize=9,
+        )
 
     # 3. Latency Breakdown
-    cache_latencies = [d['cache_latency'] for d in scenario_data]
-    research_latencies = [d['research_latency'] for d in scenario_data]
-    
-    ax3.bar(scenarios, cache_latencies, label='Cache Latency', color='gold', alpha=0.8)
-    ax3.bar(scenarios, research_latencies, bottom=cache_latencies, label='Research Latency', color='orange', alpha=0.8)
-    
+    cache_latencies = [d["cache_latency"] for d in scenario_data]
+    research_latencies = [d["research_latency"] for d in scenario_data]
+
+    ax3.bar(scenarios, cache_latencies, label="Cache Latency", color="gold", alpha=0.8)
+    ax3.bar(
+        scenarios,
+        research_latencies,
+        bottom=cache_latencies,
+        label="Research Latency",
+        color="orange",
+        alpha=0.8,
+    )
+
     ax3.set_title("⚡ Latency Breakdown", fontweight="bold")
     ax3.set_xlabel("Scenario")
     ax3.set_ylabel("Latency (ms)")
@@ -333,22 +395,26 @@ def analyze_agent_results(results):
     ax3.set_xticklabels([f"S{i}" for i in scenarios])
     ax3.legend()
     ax3.grid(True, alpha=0.3)
-    
+
     # Add total latency labels
-    for i, (cache_lat, research_lat) in enumerate(zip(cache_latencies, research_latencies)):
+    for i, (cache_lat, research_lat) in enumerate(
+        zip(cache_latencies, research_latencies)
+    ):
         total = cache_lat + research_lat
-        ax3.text(scenarios[i], total + 100, f'{total:.0f}ms', ha='center', fontsize=9)
+        ax3.text(scenarios[i], total + 100, f"{total:.0f}ms", ha="center", fontsize=9)
 
     # 4. Performance Summary
-    ax4.axis('off')
-    
+    ax4.axis("off")
+
     # Calculate summary metrics
-    total_questions_all = sum(d['total_questions'] for d in scenario_data)
-    total_hits_all = sum(d['cache_hits'] for d in scenario_data)
-    overall_hit_rate = (total_hits_all / total_questions_all * 100) if total_questions_all > 0 else 0
-    total_llm_calls_all = sum(d['total_llm_calls'] for d in scenario_data)
-    avg_latency = np.mean([d['total_latency'] for d in scenario_data])
-    
+    total_questions_all = sum(d["total_questions"] for d in scenario_data)
+    total_hits_all = sum(d["cache_hits"] for d in scenario_data)
+    overall_hit_rate = (
+        (total_hits_all / total_questions_all * 100) if total_questions_all > 0 else 0
+    )
+    total_llm_calls_all = sum(d["total_llm_calls"] for d in scenario_data)
+    avg_latency = np.mean([d["total_latency"] for d in scenario_data])
+
     # Create summary text
     summary_text = f"""
 📊 OVERALL PERFORMANCE SUMMARY
@@ -363,19 +429,25 @@ def analyze_agent_results(results):
 ✅ Result: Semantic caching delivers progressive intelligence and cost savings
 
 💡 Cache Evolution:
-  • Scenario 1: {scenario_data[0]['hit_rate']:.0f}% hit rate
-  • Scenario 2: {scenario_data[1]['hit_rate']:.0f}% hit rate  
-  • Scenario 3: {scenario_data[2]['hit_rate']:.0f}% hit rate
+  • Scenario 1: {scenario_data[0]["hit_rate"]:.0f}% hit rate
+  • Scenario 2: {scenario_data[1]["hit_rate"]:.0f}% hit rate  
+  • Scenario 3: {scenario_data[2]["hit_rate"]:.0f}% hit rate
 """
-    
-    ax4.text(0.05, 0.95, summary_text, transform=ax4.transAxes, fontsize=11,
-             verticalalignment='top', bbox=dict(boxstyle="round,pad=0.5", facecolor="lightblue", alpha=0.8))
+
+    ax4.text(
+        0.05,
+        0.95,
+        summary_text,
+        transform=ax4.transAxes,
+        fontsize=11,
+        verticalalignment="top",
+        bbox=dict(boxstyle="round,pad=0.5", facecolor="lightblue", alpha=0.8),
+    )
 
     plt.tight_layout(rect=[0, 0.03, 1, 0.95])
     plt.show()
 
     return cumulative_questions, cumulative_hits
-
 
 
 __all__ = [
@@ -402,6 +474,6 @@ __all__ = [
     "launch_demo",
     "ResearchDemo",
     # Knowledge base utilities
-    "KnowledgeBaseManager", 
+    "KnowledgeBaseManager",
     "create_knowledge_base_from_texts",
 ]
